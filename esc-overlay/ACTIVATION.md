@@ -22,8 +22,10 @@ new destination files and no preexisting diversion. Runtime and bundle ancestor
 ownership/modes are checked. It records created file device/inode/uid/mode/hash
 and the exact LOCAL diversion. Rollback verifies the current matching wrapper
 before interruption and again before deletion, then restores the CURRENT vendor
-binary through the matching diversion. Release files and backups are retained;
-there is no directory sweep, database restore or automatic cleanup.
+binary through the matching diversion. Rollback retains backups and normally
+retains release files. For a rebaselined receipt, rollback removes only
+receipt-owned release files after verifying vendor availability. There is no
+directory sweep, database restore or automatic cleanup.
 
 ## Target facts and backup decision still required
 
@@ -85,6 +87,41 @@ creating the three approved nonhuman identities or issuing any credentials.
 A failed control invokes the owned rollback. The backup is not restored over
 later directory changes. All users, memberships/history and existing schema are
 preserved. No key, grant, cadence, timeout or unrelated service changes here.
+
+## Re-baselining a packaging-only vendor revision
+
+For a package-version-only update, use the active deployment's owner receipt
+and the independently reviewed SHA-256 digests of the diverted package
+executable and current `deployment.json`. Run the following as root:
+
+```sh
+python3 esc-overlay/rebaseline.py rebaseline --receipt "$receipt" \
+  --package-version "$new_version" --expected-package-sha256 "$vendor_sha" \
+  --expected-deployment-sha256 "$deployment_sha"
+```
+
+The installed version must equal the requested version. The operation checks
+the receipt's file identities and the exact LOCAL diversion, then verifies
+the vendor executable, vendor unit, drop-ins and reviewed artifact. Changed
+vendor executable bytes require a reviewed fork rebuild. The operation
+records the version transition and makes
+`deployment.json.<previous_sha256>.prev` a receipt-owned file. It prints the
+resulting runtime selection as JSON and does not stop or restart services.
+
+The watchdog can run `python3 esc-overlay/rebaseline.py status --release "$release"`
+to read one JSON line with these fields:
+
+| Field | Value |
+| --- | --- |
+| `package_version` | Installed LLDAP package version from dpkg |
+| `baseline_package_version` | Package version recorded in the release |
+| `selection` | Runtime selector status object, including its `selection` field |
+| `instances` | Object keyed by running `lldap.service` and `lldap@*.service` unit name. Each value has `pid`, `executable` (null if unreadable) and `running` (`reviewed_fork`, `vendor` or `unknown`). |
+
+Exit 0 means the selector chose `reviewed_fork` and every running instance
+uses the reviewed artifact. Exit 3 means that condition was not met. A
+probe error adds an `error` field and also exits 3. After re-baselining, use
+this probe to verify the executable after each rolling restart.
 
 ## Reproducible reviewed build
 

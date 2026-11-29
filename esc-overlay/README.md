@@ -31,3 +31,13 @@ guard-removal mutations must pass. The separate private PostgreSQL17
 native gate verifies real service creation/rollback/concurrent readback and a
 consistent PostgreSQL custom archive. These are source/lab proofs, not deployed
 coverage or credential/grant approval.
+
+## Re-baselining a packaging-only vendor revision
+
+`rebaseline.py` updates the package version in an active, receipt-owned
+release when the vendor executable, unit, drop-ins and reviewed artifact
+still match the baseline contract. It retains the previous deployment
+configuration and leaves running services alone. The read-only `status`
+command checks both what the wrapper would select and what each running
+instance currently executes. See the [rebaseline procedure and status
+schema](ACTIVATION.md#re-baselining-a-packaging-only-vendor-revision).
