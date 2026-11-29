@@ -47,11 +47,34 @@ def read_receipt(path, owner_uid, trust_root):
             or not receipt.get('diversion_added') or not isinstance(receipt.get('files'), dict)
             or not isinstance(receipt.get('rebaselines', []), list)):
         raise RuntimeError('Invalid active diversion owner receipt')
-    for name, record in receipt['files'].items():
+    for name in receipt['files']:
         require_owned(Path(name), owner_uid, trust_root)
-        if activate.identity(Path(name)) != record:
-            raise RuntimeError(f'Receipt file identity mismatch: {name}')
+    moves = device_moves(receipt['files'])
+    for record in receipt['files'].values():
+        record['device'] = moves[record['device']]
+    receipt['_device_moves'] = {str(old): new for old, new in moves.items() if old != new}
     return receipt
+
+
+def without_device(record):
+    return {key: value for key, value in record.items() if key != 'device'}
+
+
+def device_moves(files):
+    """st_dev is renumbered when a container remounts its datasets; inode/hash/mode/uid are not.
+
+    Each recorded device must map to exactly one current device and no two recorded devices may
+    merge, so a file can never silently move to another filesystem."""
+    moves = {}
+    for name, record in files.items():
+        current = activate.identity(Path(name))
+        if without_device(current) != without_device(record):
+            raise RuntimeError(f'Receipt file identity mismatch: {name}')
+        if moves.setdefault(record['device'], current['device']) != current['device']:
+            raise RuntimeError(f'Receipt files split across filesystems: {name}')
+    if len(set(moves.values())) != len(moves):
+        raise RuntimeError('Receipt files from distinct filesystems now share one device')
+    return moves
 
 
 def deployment_path(receipt):
@@ -197,6 +220,7 @@ def update_contract(receipt_path, receipt, deployment, previous, config, version
         'new_deployment_sha256': activate.sha(updated),
         'package_sha256': package_sha,
         'utc': datetime.now(timezone.utc).isoformat(),
+        'device_renumbered': receipt.pop('_device_moves', {}),
     })
     persist(deployment, previous, updated, receipt_path, receipt)
 
