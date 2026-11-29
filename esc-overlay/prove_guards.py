@@ -8,6 +8,13 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 CASES = (
+    ('rebaseline-package-bytes', 'rebaseline.py',
+     "    if runtime.digest(package) != package_sha or package_sha != config.get('baseline_sha256'):",
+     '    if False:',
+     'test_rebaseline.RebaselineTests.test_changed_package_bytes_require_reviewed_rebuild'),
+    ('rebaseline-receipt-identity', 'rebaseline.py',
+     '        if activate.identity(Path(name)) != record:', '        if False:',
+     'test_rebaseline.RebaselineTests.test_owned_file_inode_drift_is_refused'),
     ('backup-expiry-pre-unlink-journal', 'expire_backup.py',
      '        persist_expiration_intent(receipt_path, receipt)', '        pass',
      'test_expire_backup.ExpirationTests.test_post_unlink_save_failure_retains_durable_intent_and_reconciles'),

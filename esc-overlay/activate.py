@@ -312,12 +312,12 @@ def rollback_preflight(receipt, owner_uid=0):
         raise RuntimeError('Current vendor executable is not trusted')
 
 
-def restore(receipt, receipt_path):
+def restore(receipt, receipt_path, *, owner_uid=0, trust_root=Path('/')):
     wrapper = receipt['files'].get(str(PACKAGE))
     if receipt.get('diversion_added'):
         if not diversion_owned():
             raise RuntimeError('Diversion no longer matches positive ownership receipt')
-        contract.trusted_ancestors(PACKAGE, 0, Path('/'))
+        contract.trusted_ancestors(PACKAGE, owner_uid, trust_root)
         if wrapper:
             if identity(PACKAGE) != wrapper:
                 raise RuntimeError('Wrapper changed before recovery; refusing interruption')
@@ -331,8 +331,10 @@ def restore(receipt, receipt_path):
         systemctl('stop')
         if systemctl('is-active') == 'active':
             raise RuntimeError('Candidate did not stop; baseline recovery refused')
-        if wrapper:
+        if wrapper and owner_uid == 0:
             remove_owned(PACKAGE, wrapper)
+        elif wrapper:
+            remove_owned(PACKAGE, wrapper, owner_uid)
         change_diversion('remove')
         receipt['diversion_added'] = False
         save_receipt(receipt_path, receipt)
