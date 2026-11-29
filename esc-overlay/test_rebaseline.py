@@ -113,6 +113,7 @@ class RebaselineTests(unittest.TestCase):
             'previous_deployment_sha256': self.deployment_sha,
             'new_deployment_sha256': runtime.digest(self.deployment),
             'package_sha256': self.config['baseline_sha256'],
+            'device_renumbered': {},
         })
 
     def test_changed_package_bytes_require_reviewed_rebuild(self):
@@ -138,6 +139,32 @@ class RebaselineTests(unittest.TestCase):
         replacement = self.create(self.release / 'replacement', self.runtime.read_bytes(), 0o444)
         replacement.replace(self.runtime)
         self.assert_refusal(r'(?i)identity|ownership|owned file')
+
+    def renumber_device(self, path, device):
+        receipt = json.loads(self.receipt.read_text())
+        receipt['files'][str(path)]['device'] = device
+        self.receipt.write_text(json.dumps(receipt))
+        self.receipt.chmod(0o600)
+
+    def test_container_device_renumber_is_repinned(self):
+        receipt = json.loads(self.receipt.read_text())
+        live = next(iter(receipt['files'].values()))['device']
+        for record in receipt['files'].values():
+            record['device'] = live + 2
+        self.receipt.write_text(json.dumps(receipt))
+        self.receipt.chmod(0o600)
+        self.run_rebaseline()
+        saved = json.loads(self.receipt.read_text())
+        self.assertTrue(all(record['device'] == live for record in saved['files'].values()))
+        self.assertEqual(saved['rebaselines'][-1]['device_renumbered'], {str(live + 2): live})
+        self.assertNotIn('_device_moves', saved)
+
+    def test_one_file_on_another_device_is_refused(self):
+        receipt = json.loads(self.receipt.read_text())
+        first = next(iter(receipt['files']))
+        live = receipt['files'][first]['device']
+        self.renumber_device(Path(first), live + 7)
+        self.assert_refusal(r'(?i)distinct filesystems|split across')
 
     def test_dropin_drift_is_refused(self):
         self.dropin.write_bytes(b'new drop-in')
