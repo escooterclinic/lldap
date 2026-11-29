@@ -180,7 +180,7 @@ class RebaselineTests(unittest.TestCase):
         self.assertEqual(next_previous.read_bytes(), prior_bytes)
         self.assertEqual(receipt['files'][str(next_previous)], activate.identity(next_previous))
 
-    def test_rollback_removes_only_receipt_owned_files_including_previous_contract(self):
+    def test_rollback_after_rebaseline_retains_release_files(self):
         self.run_rebaseline()
         unowned = self.create(self.release / 'unowned', b'foreign release file')
         receipt = json.loads(self.receipt.read_text())
@@ -210,7 +210,9 @@ class RebaselineTests(unittest.TestCase):
                     path, uid, self.root)
             activate.rollback_preflight(receipt, os.getuid())
             activate.restore(receipt, self.receipt, owner_uid=os.getuid(), trust_root=self.root)
-        self.assertEqual(list(self.release.iterdir()), [unowned])
+        retained = {path.name for path in self.release.iterdir()}
+        self.assertTrue({'lldap', 'deployment.json', 'unowned'} <= retained)
+        self.assertTrue(any(name.endswith('.prev') for name in retained))
         self.assertEqual(unowned.read_bytes(), b'foreign release file')
         self.assertEqual(self.wrapper.read_bytes(), b'vendor')
         self.assertTrue(active)

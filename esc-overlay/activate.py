@@ -312,19 +312,6 @@ def rollback_preflight(receipt, owner_uid=0):
         raise RuntimeError('Current vendor executable is not trusted')
 
 
-def remove_rebaselined_release(receipt, owner_uid, trust_root):
-    if not receipt.get('rebaselines'):
-        return
-    contracts = [Path(name) for name in receipt['files'] if Path(name).name == 'deployment.json']
-    if len(contracts) != 1:
-        raise RuntimeError('Expected one owned rebaselined release contract')
-    for name, record in receipt['files'].items():
-        path = Path(name)
-        if path.parent == contracts[0].parent and os.path.lexists(path):
-            contract.trusted_ancestors(path, owner_uid, trust_root)
-            remove_owned(path, record, owner_uid)
-
-
 def restore(receipt, receipt_path, *, owner_uid=0, trust_root=Path('/')):
     wrapper = receipt['files'].get(str(PACKAGE))
     if receipt.get('diversion_added'):
@@ -360,7 +347,7 @@ def restore(receipt, receipt_path, *, owner_uid=0, trust_root=Path('/')):
         raise RuntimeError('Baseline availability not restored; independent fallback required')
     receipt['state'] = 'baseline_restored'
     save_receipt(receipt_path, receipt)
-    remove_rebaselined_release(receipt, owner_uid, trust_root)
+    # Release files are intentionally retained: no destructive directory sweep.
 
 
 def activate(bundle, manifest_sha, database, backup, retain_until, *, receipt_path=None):
