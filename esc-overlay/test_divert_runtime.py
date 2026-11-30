@@ -72,3 +72,32 @@ class DivertRuntimeTests(unittest.TestCase):
         with self.assertRaises(module.contract.UnsafeContract):
             module.select(self.root, self.vendor, '2', owner_uid=os.getuid(),
                           trust_root=self.root, vendor_unit=unit, dropin_dirs=(dropins,))
+
+    def test_version_bump_with_changed_dropin_falls_back_to_vendor(self):
+        import hashlib
+        import json
+        unit = self.root / 'lldap.service'
+        unit.write_text('[Service]\nExecStart=/usr/bin/lldap run\n')
+        unit.chmod(0o644)
+        candidate = self.root / 'lldap'
+        candidate.write_bytes(b'reviewed candidate')
+        candidate.chmod(0o555)
+        dropins = self.root / 'dropins'
+        dropins.mkdir(mode=0o755)
+        dropins.chmod(0o755)
+        config = {'format': 'lldap-esc-overlay-v1', 'baseline_package_version': '1',
+                  'baseline_sha256': hashlib.sha256(self.vendor.read_bytes()).hexdigest(),
+                  'artifact_sha256': hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                  'baseline_unit_sha256': hashlib.sha256(unit.read_bytes()).hexdigest(),
+                  'baseline_dropins': {}}
+        (self.root / 'deployment.json').write_text(json.dumps(config))
+        (self.root / 'deployment.json').chmod(0o444)
+        options = {'owner_uid': os.getuid(), 'trust_root': self.root,
+                   'vendor_unit': unit, 'dropin_dirs': (dropins,)}
+        self.assertEqual(module.select(self.root, self.vendor, '2', **options)[0], candidate)
+        added = dropins / 'override.conf'
+        added.write_text('[Service]\nUser=other\n')
+        added.chmod(0o644)
+        binary, status = module.select(self.root, self.vendor, '2', **options)
+        self.assertEqual(binary, self.vendor)
+        self.assertEqual(status['selection'], 'vendor_package')

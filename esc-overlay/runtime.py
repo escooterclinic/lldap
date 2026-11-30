@@ -89,6 +89,16 @@ def verify_dropins(config, directories, owner_uid, trust_root):
         raise ContractDrift('Unit drop-in drift requires owner review; execution refused')
 
 
+def fork_status(config, package_version):
+    status = {'atomic_api': 'PENDING_LIVE_PROOF', 'selection': 'reviewed_fork',
+              'artifact_sha256': config['artifact_sha256']}
+    if package_version != config['baseline_package_version']:
+        status |= {'reason': 'vendor_version_changed_same_bytes',
+                   'package_version_change': {'from': config['baseline_package_version'],
+                                              'to': package_version}}
+    return status
+
+
 def select_binary(release, package, package_version, *, owner_uid=0,
                   vendor_unit=Path('/usr/lib/systemd/system/lldap.service'),
                   trust_root=Path('/'), dropin_dirs=DROPIN_DIRS):
@@ -126,13 +136,13 @@ def select_binary(release, package, package_version, *, owner_uid=0,
         if not valid or any(not isinstance(config[k], str) or not re.fullmatch(r'[0-9a-f]{64}', config[k])
                             for k in ('baseline_sha256', 'artifact_sha256')):
             return package, pending | {'reason': 'invalid_owner_configuration'}
-        if package_version != config['baseline_package_version'] or digest(package) != config['baseline_sha256']:
+        # The verified vendor bytes, unit and drop-ins are the contract; the dpkg version string is not.
+        if digest(package) != config['baseline_sha256']:
             return package, pending | {'reason': 'vendor_package_changed_same_unit_contract'}
         artifact = release / 'lldap'
         if not owned_regular(artifact, owner_uid) or digest(artifact) != config['artifact_sha256']:
             return package, pending | {'reason': 'untrusted_overlay_artifact'}
-        return artifact, {'atomic_api': 'PENDING_LIVE_PROOF', 'selection': 'reviewed_fork',
-                          'artifact_sha256': config['artifact_sha256']}
+        return artifact, fork_status(config, package_version)
     except (OSError, ValueError, TypeError, KeyError):
         return package, pending | {'reason': 'owner_configuration_unavailable'}
 

@@ -94,12 +94,13 @@ def check_contract(deployment, previous, package, version, package_sha, options)
     require_owned(package, options['owner_uid'], options['trust_root'])
     if runtime.digest(package) != package_sha or package_sha != config.get('baseline_sha256'):
         raise RuntimeError('Vendor package bytes must match both digests; a byte change requires a reviewed fork rebuild')
-    _, selection = runtime.select_binary(deployment.parent, package, version, **options)
-    if selection.get('reason') != 'vendor_package_changed_same_unit_contract':
-        raise RuntimeError('Invalid deployment contract for version-only rebaseline')
     artifact = deployment.with_name('lldap')
     if runtime.digest(artifact) != config['artifact_sha256']:
         raise RuntimeError('Release artifact digest mismatch')
+    _, selection = runtime.select_binary(deployment.parent, package, version, **options)
+    change = {'from': config['baseline_package_version'], 'to': version}
+    if selection.get('selection') != 'reviewed_fork' or selection.get('package_version_change') != change:
+        raise RuntimeError('Invalid deployment contract for version-only rebaseline')
     return config
 
 
@@ -264,6 +265,7 @@ def status(release, *, package=activate.DIVERTED, vendor_unit=VENDOR_UNIT,
         report['error'] = str(error)
         return report, 3
     healthy = (report['selection']['selection'] == 'reviewed_fork'
+               and 'package_version_change' not in report['selection']
                and all(unit['running'] == 'reviewed_fork' for unit in report['instances'].values()))
     return report, 0 if healthy else 3
 

@@ -58,8 +58,8 @@ class RuntimeSelectionTests(unittest.TestCase):
 
     def test_vendor_upgrade_preserves_new_package_and_marks_atomic_api_pending(self):
         binary, status = self.select('0.6.4')
-        self.assertEqual(binary, self.package)
-        self.assertEqual(status['atomic_api'], 'PENDING')
+        self.assertEqual(binary, self.candidate)
+        self.assertEqual(status['package_version_change'], {'from': '0.6.3', 'to': '0.6.4'})
         self.package.chmod(0o755)
         self.package.write_bytes(b'new package bytes')
         binary, status = self.select()
@@ -124,3 +124,30 @@ class RuntimeSelectionTests(unittest.TestCase):
         self.dropin.write_bytes(original)
         self.dropin.chmod(0o644)
         self.assertEqual(self.select()[0], self.candidate)
+
+    def test_version_only_bump_with_identical_bytes_unit_and_dropins_keeps_fork(self):
+        binary, status = self.select('0.6.4')
+        self.assertEqual(binary, self.candidate)
+        self.assertEqual(status['selection'], 'reviewed_fork')
+        self.assertEqual(status['atomic_api'], 'PENDING_LIVE_PROOF')
+        self.assertEqual(status['reason'], 'vendor_version_changed_same_bytes')
+        self.assertEqual(status['package_version_change'], {'from': '0.6.3', 'to': '0.6.4'})
+        self.assertNotIn('package_version_change', self.select()[1])
+
+    def test_version_bump_with_changed_bytes_falls_back_to_package(self):
+        self.package.chmod(0o755)
+        self.package.write_bytes(b'rebuilt vendor package')
+        binary, status = self.select('0.6.4')
+        self.assertEqual(binary, self.package)
+        self.assertEqual(status['selection'], 'vendor_package')
+        self.assertEqual(status['reason'], 'vendor_package_changed_same_unit_contract')
+
+    def test_version_bump_with_changed_dropin_or_unit_never_keeps_fork(self):
+        self.dropin.write_text('[Service]\nUser=other\n')
+        with self.assertRaises(runtime.ContractDrift):
+            self.select('0.6.4')
+        self.dropin.write_text('[Service]\nUser=lldap\n')
+        self.assertEqual(self.select('0.6.4')[0], self.candidate)
+        self.unit.write_text('[Service]\nExecStart=/usr/bin/lldap other\n')
+        with self.assertRaises(runtime.ContractDrift):
+            self.select('0.6.4')

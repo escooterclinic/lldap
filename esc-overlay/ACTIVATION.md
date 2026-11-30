@@ -10,9 +10,15 @@ defines LOCAL diversion for all package versions; explicit `--rename` refuses
 an existing destination. The owner diverts `/usr/bin/lldap` to
 `/usr/lib/lldap-esc/lldap.distrib` and places the wrapper at the original path.
 The wrapper forwards every original argument unchanged, including arguments
-from a future package unit. An unchanged verified baseline selects the reviewed
-fork. New package bytes/version or unit/drop-in contract drift selects the
-CURRENT trusted package executable, logging atomic API `PENDING`. No nonatomic
+from a future package unit. Selection is keyed on the vendor executable's
+SHA-256, the vendor unit and the drop-ins, never on the dpkg version string.
+An unchanged verified baseline selects the reviewed fork. A version-only change
+(identical bytes, unit and drop-ins) also keeps the fork and logs
+`reason: vendor_version_changed_same_bytes` with `package_version_change`
+`{from, to}` in the selector's JSON status line; record it in the receipt with
+`rebaseline.py rebaseline` below. New package bytes or unit/drop-in contract
+drift selects the CURRENT trusted package executable, logging atomic API
+`PENDING`, and the fleet `lldap-overlay-fork-fallback` finding pages. No nonatomic
 credential provisioning fallback exists. This preserves package availability;
 it does not promise automatic future atomic-feature convergence.
 
@@ -90,7 +96,8 @@ preserved. No key, grant, cadence, timeout or unrelated service changes here.
 
 ## Re-baselining a packaging-only vendor revision
 
-For a package-version-only update, use the active deployment's owner receipt
+A package-version-only update keeps the reviewed fork running without this
+step; re-baselining records the transition. Use the active deployment's owner receipt
 and the independently reviewed SHA-256 digests of the diverted package
 executable and current `deployment.json`. Run the following as root:
 
@@ -118,8 +125,11 @@ to read one JSON line with these fields:
 | `selection` | Runtime selector status object, including its `selection` field |
 | `instances` | Object keyed by running `lldap.service` and `lldap@*.service` unit name. Each value has `pid`, `executable` (null if unreadable) and `running` (`reviewed_fork`, `vendor` or `unknown`). |
 
-Exit 0 means the selector chose `reviewed_fork` and every running instance
-uses the reviewed artifact. Exit 3 means that condition was not met. A
+Exit 0 means the selector chose `reviewed_fork`, no unrecorded version change
+is pending (`selection.package_version_change` absent) and every running
+instance uses the reviewed artifact. Exit 3 means that condition was not met;
+a fork selection carrying `package_version_change` asks for a re-baseline, not
+a restart. A
 probe error adds an `error` field and also exits 3. After re-baselining, use
 this probe to verify the executable after each rolling restart.
 
