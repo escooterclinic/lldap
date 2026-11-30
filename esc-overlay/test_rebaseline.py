@@ -291,5 +291,7 @@ class RebaselineTests(unittest.TestCase):
                                         **self.options())
         self.assertEqual(code, 3)
         self.assertEqual(report['baseline_package_version'], self.old_version)
-        self.assertEqual(report['selection']['selection'], 'vendor_package')
+        self.assertEqual(report['selection']['selection'], 'reviewed_fork')
+        self.assertEqual(report['selection']['package_version_change'],
+                         {'from': self.old_version, 'to': self.new_version})
         self.assertEqual(report['instances'], {})
