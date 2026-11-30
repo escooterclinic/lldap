@@ -80,6 +80,8 @@ def device_moves(files):
 def deployment_path(receipt):
     files = receipt['files']
     candidates = [Path(name) for name in files if Path(name).name == 'deployment.json']
+    if 'release' in receipt:  # Set by upgrade-runtime: the release the wrapper points at.
+        candidates = [path for path in candidates if path.parent == Path(receipt['release'])]
     if len(candidates) != 1 or str(candidates[0].with_name('lldap')) not in files:
         raise RuntimeError('Receipt must own one deployment contract and its release artifact')
     return candidates[0]
@@ -247,13 +249,15 @@ def running_instances(release, package, systemctl, proc_root):
     return instances
 
 
-def status(release, *, package=activate.DIVERTED, vendor_unit=VENDOR_UNIT,
+def status(release=None, *, package=activate.DIVERTED, vendor_unit=VENDOR_UNIT,
            dropin_dirs=runtime.DROPIN_DIRS, trust_root=Path('/'), owner_uid=0,
            package_version=installed_version, systemctl=query_systemctl, proc_root=Path('/proc')):
     report = {'package_version': None, 'baseline_package_version': None,
               'selection': None, 'instances': {}}
     try:
         report['package_version'] = package_version()
+        release = release or load_runtime_release().wrapper_release(activate.PACKAGE)
+        report['release'] = str(release)
         path = release / 'deployment.json'
         require_owned(path, owner_uid, trust_root)
         report['baseline_package_version'] = json.loads(path.read_bytes())['baseline_package_version']
@@ -270,6 +274,30 @@ def status(release, *, package=activate.DIVERTED, vendor_unit=VENDOR_UNIT,
     return report, 0 if healthy else 3
 
 
+def load_runtime_release():
+    loader = importlib.util.spec_from_file_location('lldap_runtime_release', HERE / 'runtime_release.py')
+    module = importlib.util.module_from_spec(loader)
+    loader.loader.exec_module(module)
+    return module
+
+
+def run_operation(args):
+    if args.operation == 'upgrade-runtime':
+        return load_runtime_release().upgrade_runtime(
+            args.receipt, args.expected_artifact_sha256, args.expected_deployment_sha256)
+    if args.operation == 'rollback-runtime':
+        return load_runtime_release().rollback_runtime(args.receipt)
+    return rebaseline(args.receipt, args.package_version, args.expected_package_sha256,
+                      args.expected_deployment_sha256)
+
+
+def exit_code(operation, report):
+    if operation == 'rollback-runtime':
+        return 0
+    selection = report['selection'] if operation == 'upgrade-runtime' else report
+    return 0 if selection.get('selection') == 'reviewed_fork' else 3
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='operation', required=True)
@@ -279,17 +307,22 @@ def main():
     change.add_argument('--expected-package-sha256', required=True)
     change.add_argument('--expected-deployment-sha256', required=True)
     probe = sub.add_parser('status')
-    probe.add_argument('--release', required=True, type=Path)
+    probe.add_argument('--release', type=Path, help='default: the release /usr/bin/lldap runs')
+    upgrade = sub.add_parser('upgrade-runtime', help='stage this checkout\'s runtime beside the same artifact')
+    upgrade.add_argument('--receipt', required=True, type=Path)
+    upgrade.add_argument('--expected-artifact-sha256', required=True)
+    upgrade.add_argument('--expected-deployment-sha256', required=True)
+    back = sub.add_parser('rollback-runtime', help='point the wrapper back at the previous release')
+    back.add_argument('--receipt', required=True, type=Path)
     args = parser.parse_args()
     if args.operation == 'status':
         report, code = status(args.release)
     else:
         try:
-            report = rebaseline(args.receipt, args.package_version, args.expected_package_sha256,
-                                args.expected_deployment_sha256)
+            report = run_operation(args)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             raise SystemExit(str(error)) from None
-        code = 0 if report['selection'] == 'reviewed_fork' else 3
+        code = exit_code(args.operation, report)
     print(json.dumps(report, sort_keys=True))
     return code
 

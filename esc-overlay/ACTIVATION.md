@@ -133,6 +133,36 @@ a restart. A
 probe error adds an `error` field and also exits 3. After re-baselining, use
 this probe to verify the executable after each rolling restart.
 
+## Upgrading the runtime without a rebuild
+
+A reviewed change to `runtime.py` or `divert_runtime.py` reaches a running deployment without
+rebuilding the fork. Run from a root-owned trunk checkout (every ancestor root-owned, not group- or
+world-writable), as root:
+
+```sh
+python3 -I esc-overlay/rebaseline.py upgrade-runtime --receipt "$receipt" \
+  --expected-artifact-sha256 "$artifact_sha" --expected-deployment-sha256 "$deployment_sha"
+```
+
+It reads the release `/usr/bin/lldap` points at, refuses unless that wrapper is byte-identical to
+the one `prepare.py` writes and is receipt-owned, and refuses unless the release artifact and its
+contract match both digests. It stages `/opt/lldap-esc/releases/<id>/`, where `<id>` is the
+SHA-256 of the artifact, contract and runtime digests, holding the SAME artifact bytes, the SAME
+`deployment.json` and this checkout's runtime modules. Every staged file is receipt-owned as it is
+created. The staged `runtime.py` itself must select the reviewed fork before anything points at it.
+Any failure up to here removes the staged files and leaves the tree and receipt unchanged.
+
+The wrapper is then rewritten to the new release by one `rename(2)` in `/usr/bin`, so it is never
+absent or partial. The receipt gains `release` and a `runtime_upgrades` event. If the receipt
+cannot be saved, the original wrapper inode is renamed back. The previous release stays in place,
+receipt-owned, as the rollback target. Running processes keep their old executable until restarted:
+restart `lldap.service` and `lldap@N` one at a time. `rebaseline.py status`, with no `--release`,
+follows the wrapper and exits 0 only when every instance runs the new release's `lldap`.
+
+`rebaseline.py rollback-runtime --receipt "$receipt"` reverses the latest upgrade with the same
+single rename, records a `rollback` event and deletes nothing. Restart the instances again to take
+effect. `rebaseline` after an upgrade targets the release in the receipt's `release` field.
+
 ## Reproducible reviewed build
 
 Gate payloads have no Git metadata. `scripts/run-verified-activation-build.sh`
