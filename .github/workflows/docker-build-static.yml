@@ -94,7 +94,7 @@ jobs:
         with:
             toolchain: "${{ env.MSRV }}"
             targets: "wasm32-unknown-unknown"
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         with:
           path: |
             /usr/local/cargo/bin
@@ -143,7 +143,7 @@ jobs:
         with:
             toolchain: "${{ env.MSRV }}"
             targets: "${{ matrix.target }}"
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         with:
           path: |
             .cargo/bin
@@ -542,13 +542,14 @@ jobs:
           # On PR will fail, force fully uncomment push: true, or docker image will fail for next steps
           #push: ${{ github.event_name != 'pull_request' }}
           push: true
+          pull: true
           platforms: ${{ matrix.platforms }}
           file: ./.github/workflows/Dockerfile.ci.${{ matrix.container }}-base
           tags: |
                 ${{ steps.meta-base.outputs.tags }}
           labels: ${{ steps.meta-base.outputs.labels }}
-          cache-from: type=gha,mode=max
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.container }}-base
+          cache-to: type=gha,mode=max,scope=${{ matrix.container }}-base
 
 #####################################
 #### build variants docker image ####
@@ -717,7 +718,7 @@ jobs:
           name: ui
           path: web
       - name: UI (web) artifacts cleanup
-        run: mkdir app && mv web/index.html app/index.html && mv web/static app/static && mv web/pkg app/pkg
+        run: mkdir app && mv web/index_local.html app/index.html && mv web/static app/static && mv web/pkg app/pkg
       - name: Fetch web components
         run: |
              sudo apt update

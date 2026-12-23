@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import os
 from pathlib import Path
@@ -5,6 +6,8 @@ import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
+# The code under test refuses a deadline in the past, so a fixed date makes these tests fail one day.
+RETAIN_UNTIL = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
 spec = importlib.util.spec_from_file_location('activation', HERE / 'activate.py')
 activation = importlib.util.module_from_spec(spec)
 if (HERE / 'activate.py').exists():
@@ -81,7 +84,7 @@ class OwnedFileTests(unittest.TestCase):
             return SimpleNamespace(returncode=0, stdout=b'fixture archive table list')
 
         with patch.object(activation.subprocess, 'run', side_effect=execute):
-            receipt = activation.backup_postgres(url, backup, '2026-11-30T14:00:00+00:00', journal=lambda entry: None)
+            receipt = activation.backup_postgres(url, backup, RETAIN_UNTIL, journal=lambda entry: None)
         self.assertEqual(len(calls), 2)
         self.assertEqual(receipt['format'], 'postgresql-custom')
         self.assertFalse(receipt['automatic_cleanup'])
@@ -128,7 +131,7 @@ class OwnedFileTests(unittest.TestCase):
              patch.object(activation, 'create_owned', side_effect=OSError('injected wrapper write failure')):
             with self.assertRaisesRegex(OSError, 'injected wrapper'):
                 activation.activate(self.root, 'a' * 64, self.root / 'config', self.root / 'backup',
-                                    '2026-11-30T14:00:00+00:00', receipt_path=receipt)
+                                    RETAIN_UNTIL, receipt_path=receipt)
         self.assertEqual(package.read_bytes(), b'original vendor')
         self.assertFalse(vendor.exists())
         self.assertTrue(active)
@@ -194,7 +197,7 @@ class OwnedFileTests(unittest.TestCase):
              patch.object(activation, 'save_receipt', side_effect=save):
             with self.assertRaisesRegex(OSError, 'injected final receipt'):
                 activation.activate(self.root, 'a' * 64, self.root / 'config', self.root / 'backup',
-                                    '2026-11-30T14:00:00+00:00', receipt_path=state)
+                                    RETAIN_UNTIL, receipt_path=state)
         self.assertEqual(running, 'vendor')
 
     def test_native_config_uses_declared_service_owner_and_refuses_writable_parent(self):
@@ -233,9 +236,9 @@ class OwnedFileTests(unittest.TestCase):
                 with patch.object(activation.subprocess, 'run', side_effect=execute):
                     with self.assertRaises(RuntimeError):
                         activation.backup_postgres('postgresql://fixture@host/db', backup,
-                                                   '2026-11-30T14:00:00+00:00', journal=journal.append)
+                                                   RETAIN_UNTIL, journal=journal.append)
                 self.assertTrue(backup.exists())
                 self.assertEqual(journal[-1]['status'], 'failed_' + ('dump' if failure == 'pg_dump' else 'readback'))
                 self.assertEqual(journal[-1]['sha256'], hashlib.sha256(backup.read_bytes()).hexdigest())
                 self.assertEqual(journal[-1]['identity']['inode'], backup.stat().st_ino)
-                self.assertEqual(journal[-1]['retain_until'], '2026-11-30T14:00:00+00:00')
+                self.assertEqual(journal[-1]['retain_until'], RETAIN_UNTIL)
