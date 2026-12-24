@@ -24,6 +24,7 @@ runtime = rebaseline.runtime
 RELEASES = Path('/opt/lldap-esc/releases')
 RELEASE_FILES = ('lldap', 'runtime.py', 'divert_runtime.py', 'deployment.json')
 RUNTIME_FILES = {'runtime.py': 0o555, 'divert_runtime.py': 0o555}
+SWAP_OPERATIONS = ('upgrade', 'upgrade-artifact')  # Receipt events rollback-runtime may reverse.
 
 
 def wrapper_source(release):
@@ -153,44 +154,124 @@ def check_release(old, artifact_sha, deployment_sha):
     return deployment
 
 
+def swap_release(new, old, contents, event, receipt_path, receipt, options, wrapper, releases):
+    """Stage and prove the new release, then point the wrapper at it with the one rename."""
+    selection = stage_and_prove(new, contents, receipt_path, receipt, options)
+    swap_and_unstage(wrapper, new, old, receipt_path, receipt, event, releases, options['owner_uid'])
+    return selection
+
+
 def upgrade_runtime(receipt_path, artifact_sha, deployment_sha, *, source=HERE, wrapper=activate.PACKAGE,
                     releases=RELEASES, package=activate.DIVERTED, vendor_unit=rebaseline.VENDOR_UNIT,
                     dropin_dirs=runtime.DROPIN_DIRS, trust_root=Path('/'), owner_uid=0,
                     package_version=rebaseline.installed_version, diversion_owned=activate.diversion_owned):
     require_root(owner_uid, trust_root, receipt_path)
-    options = {'package': package, 'vendor_unit': vendor_unit, 'dropin_dirs': dropin_dirs,
-               'trust_root': trust_root, 'owner_uid': owner_uid, 'package_version': package_version}
+    options = upgrade_options(package, vendor_unit, dropin_dirs, trust_root, owner_uid, package_version)
     with rebaseline.locked_directory(receipt_path.parent):
-        receipt = rebaseline.read_receipt(receipt_path, owner_uid, trust_root)
-        moves = receipt.pop('_device_moves', {})
-        if not diversion_owned():
-            raise RuntimeError('Exact LOCAL diversion is required')
-        old = current_release(receipt, wrapper, releases)
+        receipt, moves, old = current_inputs(receipt_path, wrapper, releases, owner_uid,
+                                             trust_root, diversion_owned)
         deployment = check_release(old, artifact_sha, deployment_sha)
         sources = read_sources(source, owner_uid, trust_root)
         new = releases / release_name(artifact_sha, deployment, sources)
-        if new == old:
-            raise RuntimeError('Runtime is already current')
-        if os.path.lexists(new):
-            raise RuntimeError(f'Staged release already exists: {new}')
-        selection = stage_and_prove(new, old, deployment, sources, receipt_path, receipt, options)
-        event = {'operation': 'upgrade', 'from_release': str(old), 'to_release': str(new),
-                 'artifact_sha256': artifact_sha, 'deployment_sha256': deployment_sha,
-                 'runtime_sha256': activate.sha(sources['runtime.py']),
-                 'divert_runtime_sha256': activate.sha(sources['divert_runtime.py']),
-                 'utc': datetime.now(timezone.utc).isoformat(), 'device_renumbered': moves}
-        try:
-            swap(wrapper, new, receipt_path, receipt, event)
-        except BaseException:
-            if wrapper_release(wrapper, releases) == old:
-                unstage(new, receipt_path, json.loads(receipt_path.read_bytes()), owner_uid)
-            raise
+        reserve(new, old)
+        contents = release_contents((old / 'lldap').read_bytes(), deployment, sources)
+        event = upgrade_event('upgrade', old, new, sources, moves, artifact_sha256=artifact_sha,
+                              deployment_sha256=deployment_sha)
+        selection = swap_release(new, old, contents, event, receipt_path, receipt, options, wrapper, releases)
         return {'from_release': str(old), 'to_release': str(new), 'selection': selection}
 
 
-def stage_and_prove(new, old, deployment, sources, receipt_path, receipt, options):
-    contents = {'lldap': ((old / 'lldap').read_bytes(), 0o555), 'deployment.json': (deployment, 0o444)}
+def upgrade_artifact(receipt_path, artifact, new_artifact_sha, artifact_sha, deployment_sha, *,
+                     source=HERE, wrapper=activate.PACKAGE, releases=RELEASES, package=activate.DIVERTED,
+                     vendor_unit=rebaseline.VENDOR_UNIT, dropin_dirs=runtime.DROPIN_DIRS,
+                     trust_root=Path('/'), owner_uid=0, package_version=rebaseline.installed_version,
+                     diversion_owned=activate.diversion_owned):
+    """Stage a NEW reviewed binary beside the unchanged vendor package, unit and drop-ins."""
+    require_root(owner_uid, trust_root, receipt_path)
+    options = upgrade_options(package, vendor_unit, dropin_dirs, trust_root, owner_uid, package_version)
+    with rebaseline.locked_directory(receipt_path.parent):
+        receipt, moves, old = current_inputs(receipt_path, wrapper, releases, owner_uid,
+                                             trust_root, diversion_owned)
+        deployment = check_release(old, artifact_sha, deployment_sha)
+        sources = read_sources(source, owner_uid, trust_root)
+        data = read_artifact(artifact, new_artifact_sha, artifact_sha)
+        contract = artifact_contract(deployment, new_artifact_sha)
+        new = releases / release_name(new_artifact_sha, contract, sources)
+        reserve(new, old)
+        contents = release_contents(data, contract, sources)
+        event = upgrade_event('upgrade-artifact', old, new, sources, moves, artifact_sha256=artifact_sha,
+                              new_artifact_sha256=new_artifact_sha, deployment_sha256=deployment_sha)
+        selection = swap_release(new, old, contents, event, receipt_path, receipt, options, wrapper, releases)
+        return {'from_release': str(old), 'to_release': str(new), 'selection': selection}
+
+
+def upgrade_options(package, vendor_unit, dropin_dirs, trust_root, owner_uid, package_version):
+    return {'package': package, 'vendor_unit': vendor_unit, 'dropin_dirs': dropin_dirs,
+            'trust_root': trust_root, 'owner_uid': owner_uid, 'package_version': package_version}
+
+
+def current_inputs(receipt_path, wrapper, releases, owner_uid, trust_root, diversion_owned):
+    """The receipt, its device moves and the release the wrapper points at, all proven owned."""
+    receipt = rebaseline.read_receipt(receipt_path, owner_uid, trust_root)
+    moves = receipt.pop('_device_moves', {})
+    if not diversion_owned():
+        raise RuntimeError('Exact LOCAL diversion is required')
+    return receipt, moves, current_release(receipt, wrapper, releases)
+
+
+def release_contents(artifact, deployment, sources):
+    contents = {'lldap': (artifact, 0o555), 'deployment.json': (deployment, 0o444)}
     contents |= {name: (sources[name], mode) for name, mode in RUNTIME_FILES.items()}
+    return contents
+
+
+def reserve(new, old):
+    if new == old:
+        raise RuntimeError('Runtime is already current')
+    if os.path.lexists(new):
+        raise RuntimeError(f'Staged release already exists: {new}')
+
+
+def read_artifact(path, new_sha, old_sha):
+    """Hash the reviewed binary once; the bytes hashed are the very bytes staged."""
+    if not path.is_absolute():
+        raise RuntimeError('Reviewed artifact path must be absolute')
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError('Reviewed artifact must be a regular file')
+    if new_sha == old_sha:
+        raise RuntimeError('Reviewed artifact digest must differ from the current one')
+    data = path.read_bytes()
+    if activate.sha(data) != new_sha:
+        raise RuntimeError('Reviewed artifact digest does not match')
+    return data
+
+
+def artifact_contract(deployment, new_sha):
+    """The running contract with only the reviewed artifact digest replaced."""
+    config = json.loads(deployment)
+    config['artifact_sha256'] = new_sha
+    return (json.dumps(config, sort_keys=True) + '\n').encode()
+
+
+def upgrade_event(operation, old, new, sources, moves, **detail):
+    return {'operation': operation, 'from_release': str(old), 'to_release': str(new),
+            'runtime_sha256': activate.sha(sources['runtime.py']),
+            'divert_runtime_sha256': activate.sha(sources['divert_runtime.py']),
+            'utc': datetime.now(timezone.utc).isoformat(), 'device_renumbered': moves} | detail
+
+
+def swap_and_unstage(wrapper, new, old, receipt_path, receipt, event, releases, owner_uid):
+    """One rename of the wrapper; remove the staging if the receipt cannot record the switch."""
+    try:
+        swap(wrapper, new, receipt_path, receipt, event)
+    except BaseException:
+        if wrapper_release(wrapper, releases) == old:
+            unstage(new, receipt_path, json.loads(receipt_path.read_bytes()), owner_uid)
+        raise
+
+
+def stage_and_prove(new, contents, receipt_path, receipt, options):
+    """Stage the release, then prove its own runtime selects the fork before anything points at it."""
     stage(new, contents, receipt_path, receipt, options['owner_uid'])
     try:
         selection = staged_selection(new, options)
@@ -205,7 +286,7 @@ def stage_and_prove(new, old, deployment, sources, receipt_path, receipt, option
 def rollback_target(receipt, current):
     events = receipt.get('runtime_upgrades') or [{}]
     last = events[-1]
-    if last.get('operation') != 'upgrade' or last.get('to_release') != str(current):
+    if last.get('operation') not in SWAP_OPERATIONS or last.get('to_release') != str(current):
         raise RuntimeError('No recorded runtime upgrade to roll back')
     return Path(last['from_release'])
 
