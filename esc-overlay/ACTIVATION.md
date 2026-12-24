@@ -202,7 +202,16 @@ previous release's binary, which the probe names in `instances`. `rebaseline` an
 The way back is `rebaseline.py rollback-runtime --receipt "$receipt"`: the same single
 rename points the wrapper at the previous release, whose old binary and old contract are
 still receipt-owned and in place, and records a `rollback` event. Nothing is deleted.
-Restart the instances again to take effect.
+Restart the instances again to take effect. The same binary can go live again afterwards:
+the release staged before is used when every file in it is byte-identical to what would be
+staged, and any difference is refused.
+
+A power loss leaves the wrapper on one complete release, the old or the new one. The switch is
+written into the receipt as `pending_switch` before the rename, and the next `upgrade-runtime`,
+`upgrade-artifact` or `rollback-runtime` settles it by what the wrapper really is. Until then
+`rebaseline` can refuse with an identity mismatch. An interrupted staging is resumed by running
+the same command again. A half-written staged file is refused by name: remove that one file by
+hand, it is not in the receipt. A leftover `/usr/bin/.lldap-wrapper-*` is unused and may go.
 
 ## Upgrading both the vendor package and the reviewed fork
 

@@ -391,6 +391,126 @@ class RuntimeReleaseTests(unittest.TestCase):
             self.assertTrue((self.old / name).exists())
         rebaseline.read_receipt(self.receipt, os.getuid(), self.root)
 
+    def power_loss(self, action, stop_after):
+        """Run action in a child that dies, without any clean-up, right after os.replace(onto stop_after)."""
+        real = os.replace
+        child = os.fork()
+        if child == 0:
+            def replace_and_die(source, destination):
+                real(source, destination)
+                if Path(destination) == stop_after:
+                    os._exit(9)
+            with patch.object(runtime_release.os, 'replace', replace_and_die):
+                try:
+                    action()
+                finally:
+                    os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 9)
+
+    def test_the_same_binary_can_go_live_again_after_a_rollback(self):
+        first = Path(self.upgrade_artifact()['to_release'])
+        (first / '__pycache__').mkdir()  # a release that has run leaves one behind
+        self.rollback()
+        self.assertEqual(Path(self.upgrade_artifact()['to_release']), first)
+        self.assertEqual(runtime_release.wrapper_release(self.wrapper, self.releases), first)
+        self.rollback()
+        self.assertEqual(runtime_release.wrapper_release(self.wrapper, self.releases), self.old)
+
+    def test_a_failed_second_try_keeps_the_release_that_was_there(self):
+        first = Path(self.upgrade_artifact()['to_release'])
+        self.rollback()
+        before = {name: activate.identity(first / name) for name in runtime_release.RELEASE_FILES}
+        with patch.object(runtime_release, 'staged_selection', return_value={'selection': 'vendor_package'}), \
+             self.assertRaisesRegex(RuntimeError, 'does not select the reviewed fork'):
+            self.upgrade_artifact()
+        self.assertEqual({path.name: activate.identity(path) for path in first.glob('*')}, before)
+        self.upgrade_artifact()
+
+    def test_staging_resumes_after_a_power_loss(self):
+        real, made = activate.create_owned, []
+
+        def create_and_die(path, data, mode):
+            record = real(path, data, mode)
+            made.append(path)
+            if len(made) == 2:
+                os._exit(9)
+            return record
+
+        child = os.fork()
+        if child == 0:
+            with patch.object(runtime_release.activate, 'create_owned', create_and_die):
+                try:
+                    self.upgrade_artifact()
+                finally:
+                    os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 9)
+        self.assertEqual(runtime_release.wrapper_release(self.wrapper, self.releases), self.old)
+        new = Path(self.upgrade_artifact()['to_release'])
+        self.assertEqual((new / 'lldap').read_bytes(), b'fork two')
+        self.assertTrue(all(str(new / name) in self.receipt_data()['files']
+                            for name in runtime_release.RELEASE_FILES))
+
+    def test_a_different_file_in_the_staged_release_is_refused_and_left_alone(self):
+        new = Path(self.upgrade_artifact()['to_release'])
+        self.rollback()
+        foreign = self.create(new / 'extra', b'not ours')
+        with self.assertRaisesRegex(RuntimeError, 'already exists and differs'):
+            self.upgrade_artifact()
+        self.assertEqual(foreign.read_bytes(), b'not ours')
+        self.assertEqual(runtime_release.wrapper_release(self.wrapper, self.releases), self.old)
+
+    def test_a_torn_staged_file_is_refused(self):
+        reserved = []
+
+        def stop(new, old):
+            reserved.append(new)
+            raise RuntimeError('stop')
+
+        with patch.object(runtime_release, 'reserve', stop), self.assertRaisesRegex(RuntimeError, 'stop'):
+            self.upgrade_artifact()
+        self.create(self.directory(reserved[0]) / 'lldap', b'fork', 0o555)  # the first bytes only
+        with self.assertRaisesRegex(RuntimeError, 'already exists and differs'):
+            self.upgrade_artifact()
+
+    def test_rollback_works_after_a_power_loss_right_after_the_switch(self):
+        self.power_loss(self.upgrade_artifact, self.wrapper)
+        new = runtime_release.wrapper_release(self.wrapper, self.releases)
+        self.assertNotEqual(new, self.old)
+        try:
+            report = self.rollback()
+        except RuntimeError as refusal:
+            self.fail(f'the way back is blocked: {refusal}')
+        self.assertEqual(report, {'from_release': str(new), 'to_release': str(self.old)})
+        self.assertNotIn('pending_switch', self.receipt_data())
+        self.assertEqual([event['operation'] for event in self.receipt_data()['runtime_upgrades']],
+                         ['upgrade-artifact', 'rollback'])
+
+    def test_a_power_loss_before_the_switch_is_forgotten(self):
+        self.power_loss(self.upgrade_artifact_until_pending, self.receipt)
+        self.assertIn('pending_switch', self.receipt_data())
+        self.assertEqual(runtime_release.wrapper_release(self.wrapper, self.releases), self.old)
+        self.upgrade_artifact()
+        self.assertEqual([event['operation'] for event in self.receipt_data()['runtime_upgrades']],
+                         ['upgrade-artifact'])
+
+    def upgrade_artifact_until_pending(self):
+        """Dies at the save of the pending switch: every earlier save goes round the patched rename."""
+        real_save = activate.save_receipt
+
+        def save(path, receipt):
+            if 'pending_switch' in receipt:
+                return real_save(path, receipt)
+            path.write_text(json.dumps(receipt, sort_keys=True) + '\n')
+
+        with patch.object(runtime_release.activate, 'save_receipt', save):
+            self.upgrade_artifact()
+
+    def test_an_interrupted_switch_to_a_foreign_wrapper_is_refused(self):
+        self.power_loss(self.upgrade_artifact, self.wrapper)
+        self.create(self.wrapper, b'foreign', 0o555)
+        with self.assertRaisesRegex(RuntimeError, 'neither the old nor the new'):
+            self.rollback()
+
     def test_rollback_refuses_without_recorded_upgrade(self):
         self.assert_refused('No recorded runtime upgrade', self.rollback)
 
