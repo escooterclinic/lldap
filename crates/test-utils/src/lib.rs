@@ -16,7 +16,7 @@ use lldap_domain_handlers::handler::{
     UserBackendHandler, UserListerBackendHandler, UserRequestFilter,
 };
 use lldap_domain_model::error::Result;
-use lldap_opaque_handler::{OpaqueHandler, login, registration};
+use lldap_opaque_handler::{OpaqueHandler, ValidationResults, login, registration};
 use std::collections::HashSet;
 
 mockall::mock! {
@@ -47,7 +47,11 @@ mockall::mock! {
     impl UserBackendHandler for TestBackendHandler {
         async fn get_user_details(&self, user_id: &UserId) -> Result<User>;
         async fn create_user(&self, request: CreateUserRequest) -> Result<()>;
-    async fn create_service_user(&self, request: CreateUserRequest, expected_bot_group_uuid: Uuid) -> Result<()>;
+        async fn create_service_user(
+            &self,
+            request: CreateUserRequest,
+            expected_bot_group_uuid: Uuid,
+        ) -> Result<()>;
         async fn update_user(&self, request: UpdateUserRequest) -> Result<()>;
         async fn delete_user(&self, user_id: &UserId) -> Result<()>;
         async fn get_user_groups(&self, user_id: &UserId) -> Result<HashSet<GroupDetails>>;
@@ -80,11 +84,13 @@ mockall::mock! {
         async fn login_finish(&self, request: login::ClientLoginFinishRequest) -> Result<UserId>;
         async fn registration_start(
             &self,
-            request: registration::ClientRegistrationStartRequest
+            request: registration::ClientRegistrationStartRequest,
+            validation_results: &ValidationResults
         ) -> Result<registration::ServerRegistrationStartResponse>;
         async fn registration_finish(
             &self,
-            request: registration::ClientRegistrationFinishRequest
+            request: registration::ClientRegistrationFinishRequest,
+            validation_results: &ValidationResults
         ) -> Result<()>;
     }
 }

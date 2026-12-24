@@ -24,3 +24,7 @@ parallel = 8
 toolchains = ["python@3.12", "postgres@17"]
 system_packages = ["curl", "libssl-dev", "pkg-config"]
 # Rust 1.91.0 comes from rust-toolchain.toml and the disposable repo-owned gate bootstrap.
+
+[gate]
+egress = "open"
+egress_reason = "The gate installs the pinned Rust 1.91.0 toolchain from sh.rustup.rs and static.rust-lang.org and the locked crates from crates.io; the runner carries neither."

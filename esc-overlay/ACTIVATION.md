@@ -163,6 +163,50 @@ follows the wrapper and exits 0 only when every instance runs the new release's 
 single rename, records a `rollback` event and deletes nothing. Restart the instances again to take
 effect. `rebaseline` after an upgrade targets the release in the receipt's `release` field.
 
+## Upgrading both the vendor package and the reviewed fork
+
+Moving from the 0.6.3 fork to the 0.6.4 fork requires a fresh deployment contract.
+`prepare.py --package-diversion` can stage that contract from the reviewed fork
+artifact and the target vendor package version, executable digest, unit digest
+and reviewed drop-in digests. These are bundle inputs. The selector checks the
+installed vendor executable, unit and drop-ins each time the wrapper runs.
+While the wrapper still points at the old contract, a start after vendor bytes
+change selects the vendor executable and reports `atomic_api: PENDING`.
+
+The current commands cover different operations. `activate.py` requires the
+target package already installed and an unused diversion. `rebaseline.py
+rebaseline` requires unchanged vendor bytes, unit, drop-ins and artifact.
+`upgrade-runtime` copies the active artifact and deployment contract, and
+`rollback-runtime` switches the wrapper alone. Neither runtime command changes
+the installed package. The missing operation is an owner-checked transition of
+the package and the wrapper to a matching new contract, with service starts
+inhibited across the transition and recovery to a matching old contract.
+
+That transition must preserve the following order:
+
+1. Stage the reviewed bundle and recovery inputs before installing the vendor
+   package. Verify the new package and fork digests, the expected unit and
+   drop-ins, and the compatibility and recovery checks for the datastore.
+2. Verify ownership of the current receipt, wrapper and LOCAL diversion. Control
+   starts of `lldap.service` and every affected `lldap@*.service`, including
+   starts or restarts requested by the package maintainer scripts. Hold that
+   protection through the package and wrapper updates.
+3. Install the vendor package under the retained diversion and verify the
+   actual package version, diverted executable, unit and drop-ins. Prove the
+   staged contract selects the reviewed fork against those installed inputs.
+   Switch the owned wrapper and record the new release in the receipt before
+   allowing a start.
+4. Start or restart the expected instances one at a time. Check each expected
+   unit's running executable and the selector result in `rebaseline.py status`,
+   then run authenticated HTTP and LDAP controls. If the transition fails,
+   keep starts inhibited until the package inputs and the receipt-owned wrapper
+   again match a verified contract. Pointing at the old release with the new
+   vendor bytes still selects the vendor.
+
+This sequence bounds the missing operation. The repository has no command that
+implements it. Hold the vendor upgrade until the complete transition, including
+package-driven service starts and recovery, has been exercised together.
+
 ## Reproducible reviewed build
 
 Gate payloads have no Git metadata. `scripts/run-verified-activation-build.sh`
