@@ -281,12 +281,19 @@ def load_runtime_release():
     return module
 
 
+RUNTIME_OPERATIONS = ('upgrade-runtime', 'upgrade-artifact')
+
+
 def run_operation(args):
+    release = load_runtime_release()
     if args.operation == 'upgrade-runtime':
-        return load_runtime_release().upgrade_runtime(
-            args.receipt, args.expected_artifact_sha256, args.expected_deployment_sha256)
+        return release.upgrade_runtime(args.receipt, args.expected_artifact_sha256,
+                                       args.expected_deployment_sha256)
+    if args.operation == 'upgrade-artifact':
+        return release.upgrade_artifact(args.receipt, args.artifact, args.expected_new_artifact_sha256,
+                                        args.expected_artifact_sha256, args.expected_deployment_sha256)
     if args.operation == 'rollback-runtime':
-        return load_runtime_release().rollback_runtime(args.receipt)
+        return release.rollback_runtime(args.receipt)
     return rebaseline(args.receipt, args.package_version, args.expected_package_sha256,
                       args.expected_deployment_sha256)
 
@@ -294,7 +301,7 @@ def run_operation(args):
 def exit_code(operation, report):
     if operation == 'rollback-runtime':
         return 0
-    selection = report['selection'] if operation == 'upgrade-runtime' else report
+    selection = report['selection'] if operation in RUNTIME_OPERATIONS else report
     return 0 if selection.get('selection') == 'reviewed_fork' else 3
 
 
@@ -312,6 +319,13 @@ def main():
     upgrade.add_argument('--receipt', required=True, type=Path)
     upgrade.add_argument('--expected-artifact-sha256', required=True)
     upgrade.add_argument('--expected-deployment-sha256', required=True)
+    binary = sub.add_parser('upgrade-artifact',
+                            help='stage this checkout\'s runtime beside a NEW reviewed artifact')
+    binary.add_argument('--receipt', required=True, type=Path)
+    binary.add_argument('--artifact', required=True, type=Path)
+    binary.add_argument('--expected-new-artifact-sha256', required=True)
+    binary.add_argument('--expected-artifact-sha256', required=True)
+    binary.add_argument('--expected-deployment-sha256', required=True)
     back = sub.add_parser('rollback-runtime', help='point the wrapper back at the previous release')
     back.add_argument('--receipt', required=True, type=Path)
     args = parser.parse_args()

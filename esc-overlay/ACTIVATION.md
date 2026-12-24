@@ -163,6 +163,47 @@ follows the wrapper and exits 0 only when every instance runs the new release's 
 single rename, records a `rollback` event and deletes nothing. Restart the instances again to take
 effect. `rebaseline` after an upgrade targets the release in the receipt's `release` field.
 
+## Replacing only the reviewed binary
+
+A reviewed fix inside the fork reaches a running deployment without rebuilding the
+package and without touching the vendor package, its unit or its drop-ins. Run from a
+root-owned trunk checkout, as root:
+
+```sh
+python3 -I esc-overlay/rebaseline.py upgrade-artifact --receipt "$receipt" \
+  --artifact "$new_binary" --expected-new-artifact-sha256 "$new_sha" \
+  --expected-artifact-sha256 "$artifact_sha" --expected-deployment-sha256 "$deployment_sha"
+```
+
+It makes every refusal `upgrade-runtime` makes: root authority, the exact LOCAL
+diversion, a receipt-owned wrapper byte-identical to the one `prepare.py` writes, a
+receipt-owned running release, and both digests of the current artifact and contract.
+`--artifact` must then be an absolute path to a regular file that is not a symlink, its
+bytes must hash to `--expected-new-artifact-sha256`, and that digest must differ from
+`--expected-artifact-sha256`. The bytes hashed are the bytes staged; the file is not read
+twice.
+
+The new release `/opt/lldap-esc/releases/<id>/` holds that binary at mode 0555, this
+checkout's runtime modules, and a `deployment.json` equal to the current one except
+`artifact_sha256`. `<id>` is the SHA-256 of the new artifact, contract and runtime
+digests, computed as `upgrade-runtime` computes it. Before anything points at it, the
+staged `runtime.py` must select the reviewed fork against the vendor package, unit and
+drop-ins installed now; any refusal removes the staged files and leaves the tree and
+receipt unchanged. Only then does one `rename(2)` move the wrapper, and an
+`upgrade-artifact` event recording both artifact digests is saved. If the receipt cannot
+be saved, the original wrapper inode is renamed back. Nothing installed by the vendor
+package is written.
+
+Restart `lldap.service` and each `lldap@N` one at a time, confirming each with
+`rebaseline.py status`. An instance that has not been restarted keeps running the
+previous release's binary, which the probe names in `instances`. `rebaseline` and
+`status` follow the receipt's `release` field and work immediately.
+
+The way back is `rebaseline.py rollback-runtime --receipt "$receipt"`: the same single
+rename points the wrapper at the previous release, whose old binary and old contract are
+still receipt-owned and in place, and records a `rollback` event. Nothing is deleted.
+Restart the instances again to take effect.
+
 ## Upgrading both the vendor package and the reviewed fork
 
 Moving from the 0.6.3 fork to the 0.6.4 fork requires a fresh deployment contract.

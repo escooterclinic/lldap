@@ -44,6 +44,10 @@ class RuntimeReleaseTests(unittest.TestCase):
                  self.create(self.old / 'deployment.json', deployment, 0o444)]
         self.wrapper = self.create(self.root / 'lldap', runtime_release.wrapper_source(self.old), 0o555)
         owned.append(self.wrapper)
+        # A reviewed binary outside every release: the input upgrade-artifact stages. It is
+        # created here so no test writes it inside its own before/after comparison.
+        self.reviewed = self.create(self.root / 'reviewed', b'fork two', 0o555)
+        self.new_artifact_sha = runtime.digest(self.reviewed)
         self.receipt = self.root / 'receipt.json'
         activate.save_receipt(self.receipt, {
             'format': 'lldap-diversion-owner-v1', 'diversion_added': True, 'mask_owned': False,
@@ -81,6 +85,17 @@ class RuntimeReleaseTests(unittest.TestCase):
     def rollback(self):
         with patch.object(runtime_release.os, 'geteuid', return_value=0):
             return runtime_release.rollback_runtime(self.receipt, **self.rollback_options())
+
+    def status_options(self):
+        return {key: self.options()[key] for key in
+                ('package', 'vendor_unit', 'dropin_dirs', 'trust_root', 'owner_uid', 'package_version')}
+
+    def upgrade_artifact(self, artifact=None, new_sha=None, **overrides):
+        with patch.object(runtime_release.os, 'geteuid', return_value=0):
+            return runtime_release.upgrade_artifact(
+                self.receipt, artifact if artifact is not None else self.reviewed,
+                new_sha or self.new_artifact_sha,
+                self.artifact_sha, self.deployment_sha, **(self.options() | overrides))
 
     def snapshot(self):
         return {str(path): activate.identity(path) for path in self.root.rglob('*') if path.is_file()}
@@ -220,6 +235,148 @@ class RuntimeReleaseTests(unittest.TestCase):
             self.upgrade()
         self.assertEqual(self.tree(), before)
         self.assertEqual(self.wrapper.read_bytes(), runtime_release.wrapper_source(self.old))
+
+    def test_upgrade_artifact_stages_new_binary_and_keeps_vendor_inputs(self):
+        old_deployment = (self.old / 'deployment.json').read_bytes()
+        vendor = {path: path.read_bytes() for path in (self.package, self.unit, self.dropin)}
+        report = self.upgrade_artifact()
+        new_sha = self.new_artifact_sha
+        new = Path(report['to_release'])
+        self.assertEqual(report['from_release'], str(self.old))
+        self.assertEqual((new.parent, new != self.old), (self.releases, True))
+        self.assertEqual(report['selection']['selection'], 'reviewed_fork')
+        self.assertEqual((new / 'lldap').read_bytes(), b'fork two')
+        for name in ('runtime.py', 'divert_runtime.py'):
+            self.assertEqual((new / name).read_bytes(), (HERE / name).read_bytes())
+        want = json.loads(old_deployment) | {'artifact_sha256': new_sha}
+        self.assertEqual((new / 'deployment.json').read_bytes(),
+                         (json.dumps(want, sort_keys=True) + '\n').encode())
+        self.assertEqual(new.name, runtime_release.release_name(
+            new_sha, (new / 'deployment.json').read_bytes(),
+            {name: (HERE / name).read_bytes() for name in runtime_release.RUNTIME_FILES}))
+        self.assertEqual(self.wrapper.read_bytes(), runtime_release.wrapper_source(new))
+        self.assertEqual({path: path.read_bytes() for path in vendor}, vendor)
+        self.assertEqual((self.old / 'lldap').read_bytes(), b'fork')
+        self.assertEqual((self.old / 'deployment.json').read_bytes(), old_deployment)
+
+    def test_upgrade_artifact_records_both_hashes_and_leaves_the_old_release(self):
+        new = Path(self.upgrade_artifact()['to_release'])
+        receipt = self.receipt_data()
+        self.assertEqual(receipt['release'], str(new))
+        for name in runtime_release.RELEASE_FILES:
+            self.assertEqual(receipt['files'][str(new / name)], activate.identity(new / name))
+            self.assertIn(str(self.old / name), receipt['files'])
+        event = receipt['runtime_upgrades'][-1]
+        self.assertEqual((event['operation'], event['from_release'], event['to_release']),
+                         ('upgrade-artifact', str(self.old), str(new)))
+        self.assertEqual((event['artifact_sha256'], event['new_artifact_sha256']),
+                         (self.artifact_sha, self.new_artifact_sha))
+        self.assertEqual(event['deployment_sha256'], self.deployment_sha)
+        rebaseline.read_receipt(self.receipt, os.getuid(), self.root)
+
+    def test_upgrade_artifact_refuses_wrong_new_digest(self):
+        self.assert_refused('artifact digest does not match',
+                            lambda: self.upgrade_artifact(new_sha='0' * 64))
+
+    def test_upgrade_artifact_refuses_symlink(self):
+        link = self.root / 'reviewed-link'
+        link.symlink_to(self.reviewed)
+        self.assert_refused('regular file',
+                            lambda: self.upgrade_artifact(link, self.new_artifact_sha))
+
+    def test_upgrade_artifact_refuses_relative_path(self):
+        # Relative to the test's own directory the file really is reachable, so only the
+        # absolute-path refusal can stop it.
+        relative = Path(os.path.relpath(self.reviewed))
+        self.assert_refused('absolute', lambda: self.upgrade_artifact(relative, self.new_artifact_sha))
+
+    def test_upgrade_artifact_refuses_digest_equal_to_the_running_one(self):
+        same = self.create(self.root / 'reviewed-same', b'fork', 0o555)
+        self.assert_refused('must differ', lambda: self.upgrade_artifact(same, self.artifact_sha))
+
+    def test_upgrade_artifact_refuses_changed_old_artifact(self):
+        self.create(self.old / 'lldap', b'tampered', 0o555)
+        receipt = self.receipt_data()
+        receipt['files'][str(self.old / 'lldap')] = activate.identity(self.old / 'lldap')
+        activate.save_receipt(self.receipt, receipt)
+        self.assert_refused('artifact digest mismatch', self.upgrade_artifact)
+
+    def test_upgrade_artifact_refuses_changed_deployment_contract(self):
+        self.assert_refused('deployment digest',
+                            lambda: self.upgrade_artifact(deployment_sha='1' * 64))
+
+    def test_upgrade_artifact_refuses_vendor_drift_and_leaves_nothing_behind(self):
+        self.unit.write_bytes(b'new vendor unit')
+        before, paths = self.snapshot(), self.tree()
+        receipt = self.receipt.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, '(?i)vendor unit drift'):
+            self.upgrade_artifact()
+        self.assertEqual(self.snapshot() | {str(self.receipt): None},
+                         before | {str(self.receipt): None})
+        self.assertEqual(self.tree(), paths)
+        self.assertEqual(json.loads(self.receipt.read_bytes()), json.loads(receipt))
+        self.assertEqual(self.wrapper.read_bytes(), runtime_release.wrapper_source(self.old))
+
+    def test_upgrade_artifact_receipt_failure_restores_wrapper(self):
+        original = activate.identity(self.wrapper)
+        real_save = activate.save_receipt
+
+        def fail_on_swap(path, receipt):
+            if receipt.get('release'):
+                raise OSError('disk full')
+            return real_save(path, receipt)
+
+        with patch.object(runtime_release.activate, 'save_receipt', side_effect=fail_on_swap), \
+             self.assertRaisesRegex(OSError, 'disk full'):
+            self.upgrade_artifact()
+        self.assertEqual(activate.identity(self.wrapper), original)
+        self.assertNotIn('release', self.receipt_data())
+        self.assertEqual(len(list(self.releases.iterdir())), 1)
+        self.assertEqual(sorted(path.name for path in self.root.glob('.lldap-wrapper-*')), [])
+
+    def test_rollback_after_upgrade_artifact_selects_the_old_binary(self):
+        new = Path(self.upgrade_artifact()['to_release'])
+        report = self.rollback()
+        self.assertEqual((report['from_release'], report['to_release']), (str(new), str(self.old)))
+        self.assertEqual(self.wrapper.read_bytes(), runtime_release.wrapper_source(self.old))
+        self.assertEqual((new / 'lldap').read_bytes(), b'fork two')
+        self.assertEqual((self.old / 'lldap').read_bytes(), b'fork')
+        receipt = self.receipt_data()
+        self.assertEqual(receipt['release'], str(self.old))
+        self.assertEqual(receipt['runtime_upgrades'][-1]['operation'], 'rollback')
+        selected, selection = runtime.select_binary(self.old, self.package, VERSION,
+                                                    owner_uid=os.getuid(), vendor_unit=self.unit,
+                                                    trust_root=self.root, dropin_dirs=(self.dropins,))
+        self.assertEqual((selected, selection['artifact_sha256']),
+                         (self.old / 'lldap', self.artifact_sha))
+        rebaseline.read_receipt(self.receipt, os.getuid(), self.root)
+
+    def test_status_after_upgrade_artifact_reports_instances_still_on_the_old_binary(self):
+        new = Path(self.upgrade_artifact()['to_release'])
+        proc = self.root / 'proc'
+        for pid, target in [(111, self.old / 'lldap'), (222, new / 'lldap')]:
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / 'exe').symlink_to(target)
+
+        def control(*arguments):
+            if arguments[0] == 'list-units':
+                return 'lldap.service loaded active running LLDAP\nlldap@1.service loaded active running LLDAP 1\n'
+            return {'lldap.service': '111', 'lldap@1.service': '222'}[arguments[4]]
+
+        before = self.snapshot()
+        report, code = rebaseline.status(new, systemctl=control, proc_root=proc, **self.status_options())
+        self.assertEqual(code, 3)
+        self.assertEqual(report['release'], str(new))
+        self.assertEqual(report['selection']['selection'], 'reviewed_fork')
+        self.assertEqual(report['instances']['lldap.service'],
+                         {'pid': 111, 'executable': str(self.old / 'lldap'), 'running': 'unknown'})
+        self.assertEqual(report['instances']['lldap@1.service']['running'], 'reviewed_fork')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_rebaseline_after_upgrade_artifact_targets_current_release(self):
+        new = Path(self.upgrade_artifact()['to_release'])
+        receipt = rebaseline.read_receipt(self.receipt, os.getuid(), self.root)
+        self.assertEqual(rebaseline.deployment_path(receipt), new / 'deployment.json')
 
     def test_rollback_restores_previous_release(self):
         new = Path(self.upgrade()['to_release'])
