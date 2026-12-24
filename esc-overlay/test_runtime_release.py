@@ -450,6 +450,53 @@ class RuntimeReleaseTests(unittest.TestCase):
         self.assertTrue(all(str(new / name) in self.receipt_data()['files']
                             for name in runtime_release.RELEASE_FILES))
 
+    def test_rollback_works_after_a_power_loss_in_the_cleanup(self):
+        live = Path(self.upgrade_artifact()['to_release'])
+        (self.source / 'runtime.py').write_bytes((HERE / 'runtime.py').read_bytes() + b'# next\n')
+        real = activate.remove_owned
+
+        def remove_and_die(path, record, owner_uid):
+            real(path, record, owner_uid)
+            raise KeyboardInterrupt('power loss')
+
+        with patch.object(runtime_release, 'staged_selection', return_value={'selection': 'vendor_package'}), \
+             patch.object(runtime_release.activate, 'remove_owned', remove_and_die), \
+             self.assertRaisesRegex(KeyboardInterrupt, 'power loss'):
+            self.upgrade(self.new_artifact_sha, runtime.digest(live / 'deployment.json'))
+        self.assertEqual([name for name in self.receipt_data()['files'] if not Path(name).exists()], [])
+        self.assertEqual(self.rollback()['to_release'], str(self.old))
+
+    def test_a_full_disk_while_staging_does_not_lock_the_next_run(self):
+        real, made = activate.create_owned, []
+
+        def disk_full(path, data, mode):
+            made.append(path)
+            if len(made) == 2:
+                path.write_bytes(data[:3])
+                raise OSError('disk full')
+            return real(path, data, mode)
+
+        with patch.object(runtime_release.activate, 'create_owned', disk_full), \
+             self.assertRaisesRegex(RuntimeError, 'Unrecorded staged file left in place'):
+            self.upgrade_artifact()
+        self.assertEqual([name for name in self.receipt_data()['files'] if not Path(name).exists()], [])
+        with self.assertRaisesRegex(RuntimeError, 'already exists and differs'):
+            self.upgrade_artifact()
+        made[1].unlink()  # the one file the message names
+        self.upgrade_artifact()
+
+    def test_the_service_user_can_enter_the_release_whatever_the_umask(self):
+        before = os.umask(0o077)
+        try:
+            new = Path(self.upgrade_artifact()['to_release'])
+            self.assertEqual(new.stat().st_mode & 0o777, 0o755)
+            self.rollback()
+            new.chmod(0o700)  # as an earlier run could have left it
+            self.upgrade_artifact()
+        finally:
+            os.umask(before)
+        self.assertEqual(new.stat().st_mode & 0o777, 0o755)
+
     def test_a_different_file_in_the_staged_release_is_refused_and_left_alone(self):
         new = Path(self.upgrade_artifact()['to_release'])
         self.rollback()

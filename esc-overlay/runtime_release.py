@@ -101,7 +101,8 @@ def same_file(path, data, mode, owner_uid):
 def stage(new, contents, receipt_path, receipt, owner_uid):
     """Stage what is missing; return the names that were there before this run."""
     kept = staged_already(new, contents, owner_uid)
-    new.mkdir(mode=0o755, exist_ok=True)
+    new.mkdir(exist_ok=True)
+    os.chmod(new, 0o755)  # never the caller's umask: the service user must be able to enter
     try:
         for name, (data, mode) in contents.items():
             receipt['files'][str(new / name)] = (
@@ -115,16 +116,20 @@ def stage(new, contents, receipt_path, receipt, owner_uid):
 
 
 def unstage(new, kept, receipt_path, receipt, owner_uid):
-    """Remove only what this run staged; an earlier release may still be a rollback target."""
-    for name in (name for name in RELEASE_FILES if name not in kept):
-        record = receipt['files'].pop(str(new / name), None)
+    """Remove only what this run staged; an earlier release may still be a rollback target.
+
+    The receipt forgets the files before they go: one that names a missing file locks every command."""
+    staged = [new / name for name in RELEASE_FILES if name not in kept]
+    records = {path: receipt['files'].pop(str(path), None) for path in staged}
+    activate.save_receipt(receipt_path, receipt)
+    for path, record in records.items():
         if record is not None:
-            activate.remove_owned(new / name, record, owner_uid)
-        elif (new / name).exists():
-            raise RuntimeError(f'Unrecorded staged file left in place: {new / name}')
+            activate.remove_owned(path, record, owner_uid)
+    for path in staged:
+        if path.exists():
+            raise RuntimeError(f'Unrecorded staged file left in place: {path}')
     if not kept:
         os.rmdir(new)
-    activate.save_receipt(receipt_path, receipt)
 
 
 def staged_selection(new, options):
